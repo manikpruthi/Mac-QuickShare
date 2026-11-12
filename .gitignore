@@ -22,3 +22,7 @@ xcuserdata/
 
 # Local scratch
 *.log
+
+# /brag launch-video output (generated media)
+brag-output/
+brag-output-*/

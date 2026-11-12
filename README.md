@@ -98,6 +98,9 @@ device name, capped at Nearby's 131-byte endpoint-info limit; TXT `IPv4` = the M
 address, matching what Google's own implementations and Android phones publish as an address
 fallback; it is refreshed when Wi-Fi changes), UKEY2 handshake (`P-256_SHA512`, `AES_256_CBC-HMAC_SHA256`), then paired-key,
 introduction, consent, chunked file payloads and a 4-digit PIN derived from the auth key.
+Each file in the introduction gets its own random payload ID **and** a unique attachment
+`id`/`attachmentHash`: Android's Quick Share matches attachments by `id`, so leaving it at 0
+made multi-file sends deliver the first file twice and drop the rest.
 
 Phones in Quick Share's receive screen advertise over mDNS, so the Mac's `NWBrowser`
 finds them. Discovery stays live while the Send window is open: an `.added` result can
@@ -151,7 +154,8 @@ connection buffer (512 KB chunks) + bounded protobuf frames. Techniques used:
 ```bash
 APP="$HOME/Library/Caches/QuickShareMacBuild/QuickShare-Mac.app/Contents/MacOS/QuickShare-Mac"
 
-# 10 protocol/crypto/handshake assertions, incl. full client+server loopback
+# 10 protocol/crypto/handshake assertions, incl. a full client+server loopback
+# that sends 2 files and checks both arrive with unique attachment IDs
 "$APP" --self-test
 
 # Advertise for N seconds (check from the phone's Quick Share sheet)

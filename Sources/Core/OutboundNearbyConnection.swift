@@ -340,6 +340,11 @@ class OutboundNearbyConnection:NearbyConnection{
 					meta.type = .unknown
 				}
 				meta.payloadID=Int64.random(in: Int64.min...Int64.max)
+				// Android Quick Share keys attachments by `id` (and dedupes by `attachmentHash`).
+				// Left unset, every file is id 0, so the phone maps all payloads onto the
+				// first attachment: file 1 arrives twice and file 2 never shows up.
+				meta.id=Int64.random(in: 1...Int64.max)
+				meta.attachmentHash=Int64.random(in: 1...Int64.max)
 				do{
 					let handle=try FileHandle(forReadingFrom: url)
 					pendingFiles.append(OutgoingFileTransfer(url: url, payloadID: meta.payloadID, handle: handle, totalBytes: meta.size, currentOffset: 0))

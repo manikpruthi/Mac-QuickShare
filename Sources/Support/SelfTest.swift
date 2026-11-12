@@ -183,12 +183,16 @@ enum SelfTest {
         var clientError: Error?
         let sendURL = tmpDir.appendingPathComponent("send.txt")
         try fileBytes.write(to: sendURL)
+        // Second file larger than one chunk so multi-chunk + multi-file ordering is covered.
+        let fileBytes2 = Data((0..<(700 * 1024)).map { UInt8(truncatingIfNeeded: $0 &* 7) })
+        let sendURL2 = tmpDir.appendingPathComponent("second.bin")
+        try fileBytes2.write(to: sendURL2)
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         let params = NWParameters(tls: .none, tcp: tcp)
         let nwclient = NWConnection(host: "127.0.0.1", port: port, using: params)
         let clientHolder = ClientConnHolder()
-        let client = LoopbackClient(connection: nwclient, id: "cli", urlsToSend: [sendURL]) { e in
+        let client = LoopbackClient(connection: nwclient, id: "cli", urlsToSend: [sendURL, sendURL2]) { e in
             clientError = e
             clientDone.signal()
         }
@@ -201,8 +205,15 @@ enum SelfTest {
         guard clientWait == .success else { throw TestErr.bad("client timeout") }
         if let e = serverError { throw e }
         if let e = clientError { throw e }
-        guard receivedFiles.values.contains(fileBytes) else {
-            throw TestErr.bad("file bytes mismatch: \(receivedFiles)")
+        guard receivedFiles.count == 2,
+              receivedFiles.values.contains(fileBytes),
+              receivedFiles.values.contains(fileBytes2) else {
+            throw TestErr.bad("expected 2 distinct files, got \(receivedFiles.mapValues(\.count))")
+        }
+        // Android matches attachments by FileMetadata.id; duplicates/zero make it repeat file 1.
+        let ids = serverConnHolder.conn?.attachmentIDs ?? []
+        guard ids.count == 2, Set(ids).count == 2, !ids.contains(0) else {
+            throw TestErr.bad("attachment ids not unique: \(ids)")
         }
     }
 }
@@ -226,6 +237,8 @@ private func pump(semaphore: DispatchSemaphore, timeout: TimeInterval) -> Dispat
 // Minimal inbound subclass writing files to a temp dir and auto-accepting.
 final class LoopbackServer: InboundNearbyConnection {
     private var collected: [String: Data] = [:]
+    private var finishedPayloads = 0
+    private(set) var attachmentIDs: [Int64] = []
     var fileCount: Int { collected.count }
     var allCollected: [String: Data] { collected }
 
@@ -260,6 +273,13 @@ final class LoopbackServer: InboundNearbyConnection {
         super.processReceivedFrame(frameData: frameData)
     }
 
+    override func processTransferSetupFrame(_ frame: Sharing_Nearby_Frame) throws {
+        if frame.v1.type == .introduction {
+            attachmentIDs = frame.v1.introduction.fileMetadata.map(\.id)
+        }
+        try super.processTransferSetupFrame(frame)
+    }
+
     override func processFileChunk(frame: Location_Nearby_Connections_PayloadTransferFrame) throws {
         let id = frame.payloadHeader.id
         var cur = collected["file-\(id)"] ?? Data()
@@ -267,6 +287,8 @@ final class LoopbackServer: InboundNearbyConnection {
         cur.append(frame.payloadChunk.body)
         collected["file-\(id)"] = cur
         if (frame.payloadChunk.flags & 1) == 1 {
+            finishedPayloads += 1
+            guard finishedPayloads >= transferredFiles.count else { return }
             try sendDisconnectionAndDisconnect()
         }
     }

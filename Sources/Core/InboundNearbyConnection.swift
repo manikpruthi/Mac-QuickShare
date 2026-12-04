@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import Network
 import CryptoKit
 import CommonCrypto
@@ -14,7 +15,8 @@ class InboundNearbyConnection: NearbyConnection{
 	weak var delegate:(any InboundNearbyConnectionDelegate)?
 	private var cipherCommitment:Data?
 
-	private var textPayloadID:Int64=0
+	private var textPayloadID:Int64?
+	private var stagingDirectory:URL?
 	private(set) var completedFileURLs:[URL]=[]
 	static let maxFiles=50
 	static let maxTotalBytes:Int64=2*1024*1024*1024
@@ -32,9 +34,8 @@ class InboundNearbyConnection: NearbyConnection{
 		currentState = .disconnected
 		closeOpenHandles()
 		unpublishAllProgress()
-		do{
-			try deletePartiallyReceivedFiles()
-		}catch{
+		if let stagingDirectory {
+			try? FileManager.default.removeItem(at: stagingDirectory)
 		}
 		DispatchQueue.main.async {[weak self] in
 			guard let self=self else {return}
@@ -104,6 +105,7 @@ class InboundNearbyConnection: NearbyConnection{
 	}
 
 	override func processFileChunk(frame: Location_Nearby_Connections_PayloadTransferFrame) throws{
+		guard currentState == .receivingFiles else { throw NearbyError.protocolError("File before consent") }
 		let id=frame.payloadHeader.id
 		guard transferredFiles[id] != nil else { throw NearbyError.protocolError("File payload ID \(id) is not known") }
 		let currentOffset=transferredFiles[id]!.bytesTransferred
@@ -116,49 +118,59 @@ class InboundNearbyConnection: NearbyConnection{
 			transferredFiles[id]!.bytesTransferred+=Int64(body.count)
 			transferredFiles[id]!.progress?.completedUnitCount=transferredFiles[id]!.bytesTransferred
 		}
-		if (frame.payloadChunk.flags & 1)==1{
-			try? transferredFiles[id]?.fileHandle?.close()
-			let destURL=transferredFiles[id]?.destinationURL
-			transferredFiles[id]?.fileHandle=nil
-			transferredFiles[id]?.progress?.unpublish()
-			transferredFiles[id]?.progress=nil
-			transferredFiles.removeValue(forKey: id)
-			if let destURL{
-				completedFileURLs.append(destURL)
-			}
-			if transferredFiles.isEmpty{
-				try sendDisconnectionAndDisconnect()
-			}
+		if (frame.payloadChunk.flags & 1)==1 {
+			try finishFile(id)
 		}
 	}
 
 	override func processBytesPayload(payload: Data, id: Int64) throws -> Bool {
-		if id==textPayloadID{
+		if id==textPayloadID {
+			guard currentState == .receivingFiles else { throw NearbyError.protocolError("URL before consent") }
 			if let urlStr=String(data: payload, encoding: .utf8), let url=URL(string: urlStr),
-			   let scheme=url.scheme?.lowercased(), scheme=="http" || scheme=="https"{
+			   let scheme=url.scheme?.lowercased(), scheme=="http" || scheme=="https" {
 				NSWorkspace.shared.open(url)
 			}
 			try sendDisconnectionAndDisconnect()
 			return true
-		}else if transferredFiles[id] != nil{
-			guard let handle=transferredFiles[id]!.fileHandle else { throw NearbyError.inputOutput }
-			try handle.write(contentsOf: payload)
-			transferredFiles[id]!.bytesTransferred+=Int64(payload.count)
-			transferredFiles[id]!.progress?.completedUnitCount=transferredFiles[id]!.bytesTransferred
-			try? transferredFiles[id]?.fileHandle?.close()
-			let destURL=transferredFiles[id]?.destinationURL
-			transferredFiles[id]?.fileHandle=nil
-			transferredFiles[id]?.progress?.unpublish()
-			transferredFiles[id]?.progress=nil
-			transferredFiles.removeValue(forKey: id)
-			if let destURL{
-				completedFileURLs.append(destURL)
-			}
-			try sendDisconnectionAndDisconnect()
-			return true
 		}
-		return false
+		guard let file=transferredFiles[id] else { return false }
+		guard let handle=file.fileHandle, file.bytesTransferred==0, Int64(payload.count)==file.meta.size else {
+			throw NearbyError.inputOutput
+		}
+		try handle.write(contentsOf: payload)
+		transferredFiles[id]?.bytesTransferred=Int64(payload.count)
+		try finishFile(id)
+		return true
 	}
+
+	private func finishFile(_ id: Int64) throws {
+		guard let file=transferredFiles[id], let temporaryURL=file.temporaryURL,
+			  file.bytesTransferred==file.meta.size else {
+			throw NearbyError.protocolError("Incomplete file")
+		}
+		try file.fileHandle?.close()
+		file.progress?.unpublish()
+		transferredFiles[id]?.fileHandle=nil
+		transferredFiles[id]?.progress=nil
+
+		// A concurrent receive or another app can claim a name while this file is downloading.
+		// Exclusively rename the completed file on the same volume and retry conflicts.
+		for counter in 0...Self.maxNameCollisions {
+			let destination = fileDestination(file.destinationURL, suffix: counter)
+			let result = temporaryURL.path.withCString { from in
+				destination.path.withCString { to in renamex_np(from, to, UInt32(RENAME_EXCL)) }
+			}
+			if result==0 {
+				transferredFiles.removeValue(forKey: id)
+				completedFileURLs.append(destination)
+				if transferredFiles.isEmpty { try sendDisconnectionAndDisconnect() }
+				return
+			}
+			guard errno==EEXIST else { throw NearbyError.inputOutput }
+		}
+		throw NearbyError.inputOutput
+	}
+
 
 	private func processConnectionRequestFrame(_ frame:Location_Nearby_Connections_OfflineFrame) throws{
 		guard frame.hasV1 && frame.v1.hasConnectionRequest && frame.v1.connectionRequest.hasEndpointInfo else { throw NearbyError.requiredFieldMissing("connectionRequest.endpointInfo") }
@@ -299,27 +311,12 @@ class InboundNearbyConnection: NearbyConnection{
 		currentState = .receivedPairedKeyResult
 	}
 
-	private func makeFileDestinationURL(_ initialDest:URL) -> URL{
-		var dest=initialDest
-		if FileManager.default.fileExists(atPath: dest.path){
-			var counter=1
-			var path:String
-			let ext=dest.pathExtension
-			let baseUrl=dest.deletingPathExtension()
-			repeat{
-				path="\(baseUrl.path) (\(counter))"
-				if !ext.isEmpty{
-					path+=".\(ext)"
-				}
-				counter+=1
-				if counter>InboundNearbyConnection.maxNameCollisions{
-					dest=dest.deletingLastPathComponent().appendingPathComponent(UUID().uuidString).appendingPathExtension(ext)
-					break
-				}
-			}while FileManager.default.fileExists(atPath: path)
-			dest=URL(fileURLWithPath: path)
-		}
-		return dest
+	private func fileDestination(_ initial: URL, suffix: Int) -> URL {
+		guard suffix > 0 else { return initial }
+		let ext = initial.pathExtension
+		let base = initial.deletingPathExtension().path
+		let path = "\(base) (\(suffix))" + (ext.isEmpty ? "" : ".\(ext)")
+		return URL(fileURLWithPath: path)
 	}
 
 	private func processIntroductionFrame(_ frame:Sharing_Nearby_Frame) throws{
@@ -334,11 +331,11 @@ class InboundNearbyConnection: NearbyConnection{
 			var total:Int64=0
 			for file in frame.v1.introduction.fileMetadata{
 				guard file.size>=0 else { throw NearbyError.protocolError("negative file size") }
+				guard file.size<=Self.maxTotalBytes-total else {
+					rejectTransfer(with: .notEnoughSpace)
+					return
+				}
 				total+=file.size
-			}
-			guard total<=InboundNearbyConnection.maxTotalBytes else {
-				rejectTransfer(with: .notEnoughSpace)
-				return
 			}
 			let prefs=QSPreferences.load()
 			let downloadsDirectory=prefs.destination.resolvingSymlinksInPath()
@@ -354,7 +351,8 @@ class InboundNearbyConnection: NearbyConnection{
 					rejectTransfer(with: .unsupportedAttachmentType)
 					return
 				}
-				let dest=makeFileDestinationURL(downloadsDirectory.appendingPathComponent(clean))
+				guard transferredFiles[file.payloadID]==nil else { throw NearbyError.protocolError("Duplicate file ID") }
+				let dest=downloadsDirectory.appendingPathComponent(clean)
 				let info=InternalFileInfo(meta: FileMetadata(name: clean, size: file.size, mimeType: file.mimeType),
 										  payloadID: file.payloadID,
 										  destinationURL: dest)
@@ -374,7 +372,7 @@ class InboundNearbyConnection: NearbyConnection{
 				try? FileManager.default.createDirectory(at: downloadsDirectory, withIntermediateDirectories: true)
 				let dateFormatter=DateFormatter()
 				dateFormatter.dateFormat="yyyy-MM-dd HH.mm.ss"
-				let dest=makeFileDestinationURL(downloadsDirectory.appendingPathComponent("\(dateFormatter.string(from: Date())).txt"))
+				let dest=downloadsDirectory.appendingPathComponent("\(dateFormatter.string(from: Date())).txt")
 				let info=InternalFileInfo(meta: FileMetadata(name: dest.lastPathComponent, size: meta.size, mimeType: "text/plain"),
 										  payloadID: meta.payloadID,
 										  destinationURL: dest)
@@ -416,26 +414,28 @@ class InboundNearbyConnection: NearbyConnection{
 
 	private func acceptTransfer(){
 		do{
-			var opened:[FileHandle]=[]
-			do{
-				for id in transferredFiles.keys{
-					guard let dest=transferredFiles[id]?.destinationURL else {continue}
-					FileManager.default.createFile(atPath: dest.path, contents: nil)
-					let handle=try FileHandle(forWritingTo: dest)
-					transferredFiles[id]!.fileHandle=handle
-					opened.append(handle)
+			guard currentState == .waitingForUserConsent else { return }
+			if let first=transferredFiles.values.first {
+				let directory=first.destinationURL.deletingLastPathComponent()
+					.appendingPathComponent(".QuickShare-\(UUID().uuidString)", isDirectory: true)
+				try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+													  attributes: [.posixPermissions: 0o700])
+				stagingDirectory=directory
+				for id in transferredFiles.keys {
+					let temporaryURL=directory.appendingPathComponent(String(id))
+					let fd=Darwin.open(temporaryURL.path, O_WRONLY | O_CREAT | O_EXCL, mode_t(0o600))
+					guard fd>=0 else { throw NearbyError.inputOutput }
+					transferredFiles[id]?.temporaryURL=temporaryURL
+					transferredFiles[id]?.fileHandle=FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+
 					let progress=Progress()
-					progress.fileURL=dest
+					progress.fileURL=transferredFiles[id]?.destinationURL
 					progress.totalUnitCount=transferredFiles[id]!.meta.size
 					progress.kind = .file
 					progress.isPausable=false
 					progress.publish()
-					transferredFiles[id]!.progress=progress
-					transferredFiles[id]!.created=true
+					transferredFiles[id]?.progress=progress
 				}
-			}catch{
-				for h in opened{try? h.close()}
-				throw error
 			}
 
 			var frame=Sharing_Nearby_Frame()
@@ -463,13 +463,6 @@ class InboundNearbyConnection: NearbyConnection{
 		}
 	}
 
-	private func deletePartiallyReceivedFiles() throws{
-		for (_, file) in transferredFiles{
-			try? file.fileHandle?.close()
-			guard file.created else { continue }
-			try? FileManager.default.removeItem(at: file.destinationURL)
-		}
-	}
 }
 
 protocol InboundNearbyConnectionDelegate: AnyObject{

@@ -569,11 +569,14 @@ public class NearbyConnectionManager : NSObject, NetServiceDelegate, InboundNear
 		shareExtensionDelegates.removeAll(where: {$0.value==nil || $0.value===delegate})
 	}
 
-	public func cancelOutgoingTransfer(id:String){
+	public func cancelOutgoingTransfer(id:String, delegate: ShareExtensionDelegate){
 		stateLock.lock()
-		let transfer=outgoingTransfers.removeValue(forKey: id)
+		guard let transfer=outgoingTransfers[id], transfer.delegate === delegate else {
+			stateLock.unlock()
+			return
+		}
+		outgoingTransfers.removeValue(forKey: id)
 		stateLock.unlock()
-		guard let transfer else {return}
 		transfer.connection.cancel()
 	}
 
@@ -741,8 +744,10 @@ public class NearbyConnectionManager : NSObject, NetServiceDelegate, InboundNear
 		stateLock.lock()
 		let info=foundServices[deviceID]
 		stateLock.unlock()
-		guard let info else {return}
-		guard let device=info.device else {return}
+		guard let info, let device=info.device else {
+			DispatchQueue.main.async { delegate.connectionFailed(with: NearbyError.protocolError("Device is no longer available.")) }
+			return
+		}
 		guard let lastSeen=currentLastSeen(deviceID: deviceID), Date().timeIntervalSince(lastSeen)<NearbyConnectionManager.staleSendWindow else {
 			removeKnownDevice(endpointID: deviceID)
 			DispatchQueue.main.async {
@@ -758,6 +763,11 @@ public class NearbyConnectionManager : NSObject, NetServiceDelegate, InboundNear
 		conn.qrCodePrivateKey=qrCodePrivateKey
 		let transfer=OutgoingTransferInfo(service: info.service, device: device, connection: conn, delegate: delegate)
 		stateLock.lock()
+		guard outgoingTransfers[deviceID]==nil else {
+			stateLock.unlock()
+			DispatchQueue.main.async { delegate.connectionFailed(with: NearbyError.protocolError("A transfer to this device is already running.")) }
+			return
+		}
 		outgoingTransfers[deviceID]=transfer
 		stateLock.unlock()
 		conn.start()
@@ -767,7 +777,7 @@ public class NearbyConnectionManager : NSObject, NetServiceDelegate, InboundNear
 		stateLock.lock()
 		let transfer=outgoingTransfers[connection.id]
 		stateLock.unlock()
-		guard let transfer else {return}
+		guard let transfer, transfer.connection === connection else {return}
 		guard let pin=connection.pinCode else {return}
 		DispatchQueue.main.async {
 			transfer.delegate.connectionWasEstablished(pinCode: pin)
@@ -778,7 +788,7 @@ public class NearbyConnectionManager : NSObject, NetServiceDelegate, InboundNear
 		stateLock.lock()
 		let transfer=outgoingTransfers[connection.id]
 		stateLock.unlock()
-		guard let transfer else {return}
+		guard let transfer, transfer.connection === connection else {return}
 		DispatchQueue.main.async {
 			transfer.delegate.transferAccepted()
 		}
@@ -788,7 +798,7 @@ public class NearbyConnectionManager : NSObject, NetServiceDelegate, InboundNear
 		stateLock.lock()
 		let transfer=outgoingTransfers[connection.id]
 		stateLock.unlock()
-		guard let transfer else {return}
+		guard let transfer, transfer.connection === connection else {return}
 		DispatchQueue.main.async {
 			transfer.delegate.transferProgress(progress: transferProgress)
 		}
@@ -796,9 +806,12 @@ public class NearbyConnectionManager : NSObject, NetServiceDelegate, InboundNear
 
 	func outboundConnection(connection: OutboundNearbyConnection, failedWithError: Error) {
 		stateLock.lock()
-		let transfer=outgoingTransfers.removeValue(forKey: connection.id)
+		guard let transfer=outgoingTransfers[connection.id], transfer.connection === connection else {
+			stateLock.unlock()
+			return
+		}
+		outgoingTransfers.removeValue(forKey: connection.id)
 		stateLock.unlock()
-		guard let transfer else {return}
 		DispatchQueue.main.async {
 			transfer.delegate.connectionFailed(with: failedWithError)
 		}
@@ -806,9 +819,12 @@ public class NearbyConnectionManager : NSObject, NetServiceDelegate, InboundNear
 
 	func outboundConnectionTransferFinished(connection: OutboundNearbyConnection) {
 		stateLock.lock()
-		let transfer=outgoingTransfers.removeValue(forKey: connection.id)
+		guard let transfer=outgoingTransfers[connection.id], transfer.connection === connection else {
+			stateLock.unlock()
+			return
+		}
+		outgoingTransfers.removeValue(forKey: connection.id)
 		stateLock.unlock()
-		guard let transfer else {return}
 		DispatchQueue.main.async {
 			transfer.delegate.transferFinished()
 		}

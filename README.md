@@ -125,7 +125,7 @@ supported wake routes. Sending uses `wifiLan` medium only.
 - `Sources/Models/Models.swift` — `QSPreferences` (UserDefaults + security-scoped bookmark).
 - `Sources/Support/` — `SelfTest` (unit + full handshake loopback), `ReceiveTest`, `Screenshot`,
   and `WindowLifecycleTest` (Send-window open/close, late device discovery, handoff) harnesses.
-- `ShareExtension/` — reserved for the bundled share extension (wires into Finder/mac-explorer Share menus). Until then, Finder/mac-explorer use the `quickshare://send?handoff=` URL flow (hardened: temp-dir only, 1 MB cap). See `docs/troubleshooting.md`.
+- `ShareExtension/` — reserved for the bundled share extension (wires into Finder/mac-explorer Share menus). Until then, Finder/mac-explorer use the `quickshare://send?handoff=` URL flow (a one-time JSON manifest in the private QuickShare handoff directory, with a 1 MB cap). See `docs/troubleshooting.md`.
 
 There is one subprocess pattern only: none at runtime — everything is in-process
 `Network`/`CryptoKit`. No helpers, daemons, or sidecars.

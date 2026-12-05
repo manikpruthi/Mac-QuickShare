@@ -82,6 +82,8 @@ class NearbyConnection{
 			} else if case .failed(let err) = state {
 				self.lastError=err
 				self.handleConnectionClosure()
+			} else if case .cancelled = state {
+				self.handleConnectionClosure()
 			}
 		}
 		connection.start(queue: peerQueue)
@@ -91,6 +93,8 @@ class NearbyConnection{
 
 	internal func handleConnectionClosure(){
 		guard claimClosure() else {return}
+		markClosed()
+		connection.cancel()
 		connectionDidClose?()
 		noteClosure()
 	}
@@ -266,10 +270,14 @@ class NearbyConnection{
 			UInt8(truncatingIfNeeded: length)
 		])
 		lengthPrefixedData.append(frame)
-		connection.send(content: lengthPrefixedData, completion: .contentProcessed({ _ in
-			if let completion=completion{
-				completion()
+		connection.send(content: lengthPrefixedData, completion: .contentProcessed({ [weak self] error in
+			guard let self, !self.isClosed else { return }
+			if let error {
+				self.lastError=error
+				self.handleConnectionClosure()
+				return
 			}
+			completion?()
 		}))
 	}
 
@@ -323,7 +331,7 @@ class NearbyConnection{
 		try sendBytesPayload(data: try frame.serializedData(), id: Int64.random(in: Int64.min...Int64.max))
 	}
 
-	internal func sendBytesPayload(data:Data, id:Int64) throws{
+	internal func sendBytesPayload(data:Data, id:Int64, completion: (() -> Void)? = nil) throws{
 		var transfer=Location_Nearby_Connections_PayloadTransferFrame()
 		transfer.packetType = .data
 		transfer.payloadChunk.offset=0
@@ -345,7 +353,7 @@ class NearbyConnection{
 		transfer.payloadChunk.offset=Int64(transfer.payloadChunk.body.count)
 		transfer.payloadChunk.clearBody()
 		wrapper.v1.payloadTransfer=transfer
-		try encryptAndSendOfflineFrame(wrapper)
+		try encryptAndSendOfflineFrame(wrapper, completion: completion)
 	}
 
 	internal func decryptAndProcessReceivedSecureMessage(_ smsg: Securemessage_SecureMessage) throws{
@@ -584,5 +592,5 @@ struct InternalFileInfo{
 	var bytesTransferred:Int64=0
 	var fileHandle:FileHandle?
 	var progress:Progress?
-	var created:Bool=false
+	var temporaryURL:URL?
 }

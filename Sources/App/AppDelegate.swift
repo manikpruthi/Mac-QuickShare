@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private struct SendHandoff: Decodable {
@@ -85,15 +86,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .queryItems?
             .first(where: { $0.name == "handoff" })?
             .value else { return [] }
-        let handoffURL = URL(fileURLWithPath: handoff).standardizedFileURL
-        let tmpDir = FileManager.default.temporaryDirectory.standardizedFileURL
-        guard handoffURL.path.hasPrefix(tmpDir.path + "/") else { return [] }
-        defer { try? FileManager.default.removeItem(at: handoffURL) }
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: handoffURL.path),
-              let size = attrs[.size] as? NSNumber, size.intValue <= AppDelegate.maxHandoffBytes,
-              let data = FileManager.default.contents(atPath: handoffURL.path),
-              let payload = try? JSONDecoder().decode(SendHandoff.self, from: data) else { return [] }
-        return payload.paths.filter { FileManager.default.fileExists(atPath: $0) }
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("QuickShare-Handoff", isDirectory: true)
+        let requested = URL(fileURLWithPath: handoff).standardizedFileURL
+        let directory = requested.deletingLastPathComponent().resolvingSymlinksInPath()
+        guard directory.path == root.path, requested.pathExtension == "json",
+              UUID(uuidString: requested.deletingPathExtension().lastPathComponent) != nil,
+              let directoryAttributes = try? fm.attributesOfItem(atPath: root.path),
+              directoryAttributes[.type] as? FileAttributeType == .typeDirectory,
+              (directoryAttributes[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
+              (directoryAttributes[.posixPermissions] as? NSNumber)?.intValue == 0o700 else { return [] }
+
+        let manifest = root.appendingPathComponent(requested.lastPathComponent)
+        let fd = Darwin.open(manifest.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return [] }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0,
+              info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+              info.st_uid == getuid(), info.st_nlink == 1,
+              info.st_size <= AppDelegate.maxHandoffBytes,
+              let data = try? handle.read(upToCount: AppDelegate.maxHandoffBytes + 1),
+              data.count <= AppDelegate.maxHandoffBytes,
+              let payload = try? JSONDecoder().decode(SendHandoff.self, from: data),
+              !payload.paths.isEmpty, payload.paths.allSatisfy({ $0.hasPrefix("/") }) else { return [] }
+
+        // Only a valid manifest can be consumed. A second receiver must win the removal before using it.
+        guard (try? fm.removeItem(at: manifest)) != nil else { return [] }
+        return payload.paths.filter { fm.fileExists(atPath: $0) }
     }
 
     @objc private func toggleReceive() {

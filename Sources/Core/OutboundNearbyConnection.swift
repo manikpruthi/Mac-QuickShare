@@ -48,6 +48,13 @@ class OutboundNearbyConnection:NearbyConnection{
 	}
 
 	public func cancel(){
+		peerQueue.async {
+			self.cancelOnPeerQueue()
+		}
+	}
+
+	private func cancelOnPeerQueue() {
+		guard !isClosed else { return }
 		cancelled=true
 		didCancel=true
 		if encryptionDone{
@@ -73,6 +80,11 @@ class OutboundNearbyConnection:NearbyConnection{
 		pendingFiles.removeAll()
 	}
 
+	override func start() {
+		peerQueue.async { [weak self] in self?.scheduleConnectWatchdog() }
+		super.start()
+	}
+
 	override func connectionReady() {
 		super.connectionReady()
 		scheduleConnectWatchdog()
@@ -89,11 +101,11 @@ class OutboundNearbyConnection:NearbyConnection{
 		cancelConnectWatchdog()
 		let item=DispatchWorkItem{[weak self] in
 			guard let self=self else {return}
-			self.lastError=NearbyError.protocolError("Could not reach the phone — it may have gone offline. Pick it again after it reappears.")
-			self.protocolError()
+			self.lastError=NearbyError.canceled(reason: .timedOut)
+			self.handleConnectionClosure()
 		}
 		connectWatchdog=item
-		DispatchQueue.main.asyncAfter(deadline: .now()+30, execute: item)
+		peerQueue.asyncAfter(deadline: .now() + (currentState == .sentIntroduction ? 120 : 30), execute: item)
 	}
 
 	private func cancelConnectWatchdog(){
@@ -106,6 +118,7 @@ class OutboundNearbyConnection:NearbyConnection{
 	}
 
 	override func processReceivedFrame(frameData: Data) {
+		if currentState != .sentIntroduction { scheduleConnectWatchdog() }
 		do{
 			switch currentState {
 			case .initial:
@@ -131,8 +144,8 @@ class OutboundNearbyConnection:NearbyConnection{
 
 	override func processTransferSetupFrame(_ frame: Sharing_Nearby_Frame) throws {
 		if frame.hasV1 && frame.v1.hasType, case .cancel = frame.v1.type {
+			lastError=NearbyError.canceled(reason: .userCanceled)
 			try sendDisconnectionAndDisconnect()
-			delegate?.outboundConnection(connection: self, failedWithError: NearbyError.canceled(reason: .userCanceled))
 			return
 		}
 		switch currentState{
@@ -149,13 +162,13 @@ class OutboundNearbyConnection:NearbyConnection{
 		}
 	}
 
-	override func protocolError() {
-		super.protocolError()
+	override func noteClosure() {
 		cancelConnectWatchdog()
 		closeQueuedHandles()
-		if !didCancel{
+		if !didCancel {
 			didCancel=true
-			delegate?.outboundConnection(connection: self, failedWithError: lastError ?? NearbyError.protocolError("unknown"))
+			delegate?.outboundConnection(connection: self, failedWithError: lastError ??
+				NearbyError.protocolError("The phone disconnected before the transfer finished."))
 		}
 	}
 
@@ -257,8 +270,6 @@ class OutboundNearbyConnection:NearbyConnection{
 		guard frame.version == .v1 else {throw NearbyError.protocolError("Unexpected offline frame version \(frame.version)")}
 		guard frame.v1.type == .connectionResponse else {throw NearbyError.protocolError("Unexpected frame type \(frame.v1.type)")}
 		guard frame.v1.connectionResponse.response == .accept else {throw NearbyError.protocolError("Connection was rejected by recipient")}
-		cancelConnectWatchdog()
-
 		var pairedEncryption=Sharing_Nearby_Frame()
 		pairedEncryption.version = .v1
 		pairedEncryption.v1=Sharing_Nearby_V1Frame()
@@ -363,6 +374,7 @@ class OutboundNearbyConnection:NearbyConnection{
 		}
 
 		currentState = .sentIntroduction
+		scheduleConnectWatchdog()
 	}
 
 	private func processConsent(frame:Sharing_Nearby_Frame) throws{
@@ -370,6 +382,7 @@ class OutboundNearbyConnection:NearbyConnection{
 		switch frame.v1.connectionResponse.status{
 		case .accept:
 			currentState = .sendingFiles
+			scheduleConnectWatchdog()
 			delegate?.outboundConnectionTransferAccepted(connection: self)
 			if urlsToSend.count==1 && !urlsToSend[0].isFileURL{
 				try sendURL()
@@ -377,101 +390,95 @@ class OutboundNearbyConnection:NearbyConnection{
 				try sendNextFileChunk()
 			}
 		case .reject, .unknown:
-			delegate?.outboundConnection(connection: self, failedWithError: NearbyError.canceled(reason: .userRejected))
+			lastError=NearbyError.canceled(reason: .userRejected)
 			try sendDisconnectionAndDisconnect()
 		case .notEnoughSpace:
-			delegate?.outboundConnection(connection: self, failedWithError: NearbyError.canceled(reason: .notEnoughSpace))
+			lastError=NearbyError.canceled(reason: .notEnoughSpace)
 			try sendDisconnectionAndDisconnect()
 		case .timedOut:
-			delegate?.outboundConnection(connection: self, failedWithError: NearbyError.canceled(reason: .timedOut))
+			lastError=NearbyError.canceled(reason: .timedOut)
 			try sendDisconnectionAndDisconnect()
 		case .unsupportedAttachmentType:
-			delegate?.outboundConnection(connection: self, failedWithError: NearbyError.canceled(reason: .unsupportedType))
+			lastError=NearbyError.canceled(reason: .unsupportedType)
 			try sendDisconnectionAndDisconnect()
 		}
 	}
 
-	private func sendURL() throws{
-		try sendBytesPayload(data: Data(urlsToSend[0].absoluteString.utf8), id: textPayloadID)
-		delegate?.outboundConnectionTransferFinished(connection: self)
-		try sendDisconnectionAndDisconnect()
+	private func sendURL() throws {
+		try sendBytesPayload(data: Data(urlsToSend[0].absoluteString.utf8), id: textPayloadID) { [weak self] in
+			self?.finishTransfer()
+		}
 	}
 
-	private func sendNextFileChunk() throws{
-		if cancelled{
-			return
+	private func finishTransfer() {
+		do {
+			try sendDisconnectionAndDisconnect()
+			didCancel=true
+			delegate?.outboundConnectionTransferFinished(connection: self)
+		} catch {
+			lastError=error
+			protocolError()
 		}
-		if currentTransfer==nil || currentTransfer?.currentOffset==currentTransfer?.totalBytes{
-			if currentTransfer != nil && currentTransfer?.handle != nil{
-				try? currentTransfer?.handle?.close()
-			}
-			if pendingFiles.isEmpty{
-				try sendDisconnectionAndDisconnect()
-				delegate?.outboundConnectionTransferFinished(connection: self)
+	}
+
+	private func sendNextFileChunk() throws {
+		guard !cancelled, !isClosed else { return }
+		scheduleConnectWatchdog()
+		if currentTransfer==nil {
+			guard !pendingFiles.isEmpty else {
+				finishTransfer()
 				return
 			}
 			currentTransfer=pendingFiles.removeFirst()
 		}
-
 		guard let transfer=currentTransfer, let handle=transfer.handle else {
 			throw NearbyError.inputOutput
 		}
-
-		let fileBuffer:Data
-		if #available(macOS 10.15.4, *) {
-			guard let _fileBuffer=try handle.read(upToCount: Self.chunkSize) else{
+		let remaining=transfer.totalBytes-transfer.currentOffset
+		let final=remaining==0
+		let body: Data
+		if final {
+			body=Data()
+		} else {
+			let count=Int(min(Int64(Self.chunkSize), remaining))
+			guard let chunk=try handle.read(upToCount: count), !chunk.isEmpty else {
 				throw NearbyError.inputOutput
 			}
-			fileBuffer=_fileBuffer
-		} else {
-			fileBuffer=handle.readData(ofLength: Self.chunkSize)
+			body=chunk
 		}
 
-		var transferFrame=Location_Nearby_Connections_PayloadTransferFrame()
-		transferFrame.packetType = .data
-		transferFrame.payloadChunk.offset=transfer.currentOffset
-		transferFrame.payloadChunk.flags=0
-		transferFrame.payloadChunk.body=fileBuffer
-		transferFrame.payloadHeader.id=transfer.payloadID
-		transferFrame.payloadHeader.type = .file
-		transferFrame.payloadHeader.totalSize=Int64(transfer.totalBytes)
-		transferFrame.payloadHeader.isSensitive=false
-		currentTransfer!.currentOffset+=Int64(fileBuffer.count)
+		var frame=Location_Nearby_Connections_PayloadTransferFrame()
+		frame.packetType = .data
+		frame.payloadChunk.offset=transfer.currentOffset
+		frame.payloadChunk.flags=final ? 1 : 0
+		frame.payloadChunk.body=body
+		frame.payloadHeader.id=transfer.payloadID
+		frame.payloadHeader.type = .file
+		frame.payloadHeader.totalSize=transfer.totalBytes
+		frame.payloadHeader.isSensitive=false
 
 		var wrapper=Location_Nearby_Connections_OfflineFrame()
 		wrapper.version = .v1
-		wrapper.v1=Location_Nearby_Connections_V1Frame()
 		wrapper.v1.type = .payloadTransfer
-		wrapper.v1.payloadTransfer=transferFrame
-		try encryptAndSendOfflineFrame(wrapper, completion: {[weak self] in
-			guard let self=self else {return}
-			do{
+		wrapper.v1.payloadTransfer=frame
+		try encryptAndSendOfflineFrame(wrapper) { [weak self] in
+			guard let self else { return }
+			do {
+				if final {
+					try self.currentTransfer?.handle?.close()
+					self.currentTransfer=nil
+				} else {
+					self.currentTransfer?.currentOffset+=Int64(body.count)
+					self.totalBytesSent+=Int64(body.count)
+					let total=max(self.totalBytesToSend, 1)
+					self.delegate?.outboundConnection(connection: self,
+						transferProgress: min(1, Double(self.totalBytesSent)/Double(total)))
+				}
 				try self.sendNextFileChunk()
-			}catch{
+			} catch {
 				self.lastError=error
 				self.protocolError()
 			}
-		})
-		totalBytesSent+=Int64(fileBuffer.count)
-		let denom=max(totalBytesToSend, 1)
-		delegate?.outboundConnection(connection: self, transferProgress: min(1, Double(totalBytesSent)/Double(denom)))
-
-		if currentTransfer!.currentOffset==currentTransfer!.totalBytes{
-			var endFrame=Location_Nearby_Connections_PayloadTransferFrame()
-			endFrame.packetType = .data
-			endFrame.payloadChunk.offset=currentTransfer!.currentOffset
-			endFrame.payloadChunk.flags=1
-			endFrame.payloadHeader.id=currentTransfer!.payloadID
-			endFrame.payloadHeader.type = .file
-			endFrame.payloadHeader.totalSize=Int64(currentTransfer!.totalBytes)
-			endFrame.payloadHeader.isSensitive=false
-
-			var endWrapper=Location_Nearby_Connections_OfflineFrame()
-			endWrapper.version = .v1
-			endWrapper.v1=Location_Nearby_Connections_V1Frame()
-			endWrapper.v1.type = .payloadTransfer
-			endWrapper.v1.payloadTransfer=endFrame
-			try encryptAndSendOfflineFrame(endWrapper)
 		}
 	}
 

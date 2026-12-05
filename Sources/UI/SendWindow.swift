@@ -263,7 +263,7 @@ final class SendController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         guard !isTornDown else { return }
         isTornDown = true
         if let id = currentDeviceID {
-            NearbyConnectionManager.shared.cancelOutgoingTransfer(id: id)
+            NearbyConnectionManager.shared.cancelOutgoingTransfer(id: id, delegate: self)
             currentDeviceID = nil
         }
         cleanupStagedZips()
@@ -409,14 +409,7 @@ final class SendController: NSObject, NSTableViewDataSource, NSTableViewDelegate
     }
 
     private func beginTransfer(deviceID: String) {
-        currentDeviceID = deviceID
-        transferStart = Date()
-        lastProgressAt = Date()
-        lastProgressValue = 0
-        progressBar.isIndeterminate = true
-        progressBar.startAnimation(nil)
-        pinLabel.stringValue = ""
-        setStatus("Connecting… confirm the PIN on both screens")
+        guard currentDeviceID == nil else { return }
         let urls: [URL]
         if sendMode == .message, let url = URL(string: messageText), url.scheme == "http" || url.scheme == "https" {
             urls = [url]
@@ -432,6 +425,15 @@ final class SendController: NSObject, NSTableViewDataSource, NSTableViewDelegate
         } else {
             urls = selectedURLs
         }
+        currentDeviceID = deviceID
+        transferStart = Date()
+        lastProgressAt = Date()
+        lastProgressValue = 0
+        progressBar.isIndeterminate = true
+        progressBar.startAnimation(nil)
+        pinLabel.stringValue = ""
+        setStatus("Connecting… confirm the PIN on both screens")
+        sendButton?.isEnabled = false
         NearbyConnectionManager.shared.startOutgoingTransfer(deviceID: deviceID, delegate: self, urls: urls)
     }
 
@@ -604,6 +606,7 @@ final class SendController: NSObject, NSTableViewDataSource, NSTableViewDelegate
             self.progressBar?.stopAnimation(nil)
             self.progressBar?.isIndeterminate = false
             self.currentDeviceID = nil
+            self.sendButton?.isEnabled = true
             self.pinLabel?.stringValue = ""
             self.setStatus("Failed: \(error.localizedDescription)")
         }
@@ -675,6 +678,7 @@ final class SendController: NSObject, NSTableViewDataSource, NSTableViewDelegate
             self.speedLabel?.stringValue = ""
             self.pinLabel?.stringValue = ""
             self.currentDeviceID = nil
+            self.sendButton?.isEnabled = true
             self.setStatus("Complete — files delivered to the Android phone")
             self.sendButton?.isHidden = true
             self.doneButton?.isHidden = false

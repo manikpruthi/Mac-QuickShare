@@ -50,7 +50,12 @@ enum WindowLifecycleTest {
             defer { try? FileManager.default.removeItem(at: directory) }
             let html = directory.appendingPathComponent("network-vulnerability-report.html")
             try? Data("<html><body>report</body></html>".utf8).write(to: html)
-            let handoff = directory.appendingPathComponent("handoff.json")
+            let handoffDirectory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("QuickShare-Handoff", isDirectory: true)
+            try? FileManager.default.createDirectory(at: handoffDirectory, withIntermediateDirectories: true,
+                                                     attributes: [.posixPermissions: 0o700])
+            let handoff = handoffDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("json")
+            defer { try? FileManager.default.removeItem(at: handoff) }
             try? JSONEncoder().encode(["paths": [html.path]]).write(to: handoff)
 
             var components = URLComponents()

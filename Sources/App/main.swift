@@ -25,14 +25,14 @@ if args.contains("--receive-test") {
 
 if args.contains("--help") || args.contains("-h") {
     print("""
-    QuickShare-Mac — Mac <> Android file transfer (Quick Share)
+    Mac-QuickShare — Mac <> Android file transfer (Quick Share)
 
     Usage:
-      QuickShare-Mac              Launch menu-bar app
-      QuickShare-Mac --self-test  Run protocol unit tests
-      QuickShare-Mac --receive-test [secs]  Advertise and log inbound connections
-      QuickShare-Mac --window-test  Open/close the Send window and handoff test
-      QuickShare-Mac --help       This help
+      Mac-QuickShare              Launch menu-bar app
+      Mac-QuickShare --self-test  Run protocol unit tests
+      Mac-QuickShare --receive-test [secs]  Advertise and log inbound connections
+      Mac-QuickShare --window-test  Open/close the Send window and handoff test
+      Mac-QuickShare --help       This help
     """)
     exit(0)
 }

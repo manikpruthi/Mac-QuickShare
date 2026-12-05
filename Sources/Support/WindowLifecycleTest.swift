@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 
 /// Exercises Send window open/close cycles plus the quickshare:// handoff path.
-/// Run with `QuickShare-Mac --window-test`; exits non-zero on failure.
+/// Run with `Mac-QuickShare --window-test`; exits non-zero on failure.
 enum WindowLifecycleTest {
     static func run(engine: ShareEngine) {
         Task { @MainActor in

@@ -1,4 +1,4 @@
-# QuickShare-Mac Troubleshooting
+# Mac-QuickShare Troubleshooting
 
 ## Phone doesn't disappear from the list
 
@@ -7,7 +7,7 @@
 
 ## Phone doesn't see the Mac
 1. Both devices must be on the **same Wi-Fi / LAN**. Guest networks and client isolation block discovery.
-2. macOS: **System Settings → Privacy & Security → Local Network** — QuickShare-Mac must be allowed. Toggle off/on if it was denied.
+2. macOS: **System Settings → Privacy & Security → Local Network** — Mac-QuickShare must be allowed. Toggle off/on if it was denied.
 3. Menu bar: **Receive Mode: ON** (auto-off may have kicked in — check Preferences).
 4. Some Android skins need **Quick Share → Phone visibility → Everyone** or contacts mode.
 5. **Restart the phone** if one phone sees the Mac and another doesn't on the same Wi-Fi. A Pixel
@@ -17,12 +17,12 @@
    `dns-sd -L <instance> _FC9F5ED42C8A._tcp local`. The Mac's entry shows `n=` (name) and
    `IPv4=` (its LAN address). If that's there and another phone lists the Mac, the Mac side is fine.
 7. If Quick Share has **Share with Apple devices**, turn it off. With it on, some phones leave Wi-Fi
-   while the share sheet is open and only find Bluetooth LE receivers, which QuickShare-Mac can't be yet.
+   while the share sheet is open and only find Bluetooth LE receivers, which Mac-QuickShare can't be yet.
 
 ## Phone sees the Mac but connect fails
 - Confirm the **4-digit PIN** matches on both screens.
 - Keep both screens awake; doze can drop the TLS-less TCP session.
-- VPNs / firewalls on the Mac can block the inbound port. Allow `QuickShare-Mac` in **Firewall** settings.
+- VPNs / firewalls on the Mac can block the inbound port. Allow `Mac-QuickShare` in **Firewall** settings.
 
 ## Transfer stalls or is slow
 - Large single files stream in 512 KB encrypted chunks — progress resumes after the phone accepts.

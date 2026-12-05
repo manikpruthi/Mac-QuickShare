@@ -1,4 +1,4 @@
-# QuickShare-Mac
+# Mac-QuickShare
 
 A native macOS menu-bar app for file transfer with Android phones over Quick Share (Nearby Share). No app to install on the phone — the Mac appears in Android's built-in share sheet, and the Mac can send files back the same way.
 
@@ -6,7 +6,7 @@ Built on the public-domain protocol core from [NearDrop](https://github.com/gris
 
 ![Send window](docs/screenshots/send-window.png)
 
-*The QR code above is captured from the real Send window. Its key is ephemeral — QuickShare-Mac
+*The QR code above is captured from the real Send window. Its key is ephemeral — Mac-QuickShare
 generates a fresh key every time the window opens, so a key in any static screenshot is illustrative
 and will no longer connect.*
 
@@ -35,33 +35,33 @@ and will no longer connect.*
 
 ### Easy mode — use the prebuilt DMG (no Xcode needed)
 
-1. Download **[`release/QuickShare-Mac-1.0.0.dmg`](release/QuickShare-Mac-1.0.0.dmg)**
+1. Download **[`release/Mac-QuickShare-1.0.0.dmg`](release/Mac-QuickShare-1.0.0.dmg)**
    (Apple Silicon; build from source on Intel).
 2. Double-click the DMG to mount it.
-3. Drag **QuickShare-Mac.app** onto the **Applications** shortcut in the window.
-4. Open **Applications**, then **right-click QuickShare-Mac.app → Open** and confirm
+3. Drag **Mac-QuickShare.app** onto the **Applications** shortcut in the window.
+4. Open **Applications**, then **right-click Mac-QuickShare.app → Open** and confirm
    **Open** on the warning. (The app is ad-hoc signed, not notarized, so macOS blocks a plain
    double-click on first launch.)
    - If the prompt only offers **Done** / no **Open** button, use
      **System Settings → Privacy & Security → Open Anyway** instead.
 5. Grant **Local Network** access when asked — see [Local Network](#local-network).
 
-To eject the installer afterward, click the eject icon beside *QuickShare-Mac* in Finder’s sidebar.
+To eject the installer afterward, click the eject icon beside *Mac-QuickShare* in Finder’s sidebar.
 
 ### Build from source
 
 ```bash
-./build.sh                  # Debug build -> "$HOME/Library/Caches/QuickShareBuild/QuickShare-Mac.app"
+./build.sh                  # Debug build -> "$HOME/Library/Caches/MacQuickShareBuild/Mac-QuickShare.app"
 ./build.sh release          # Optimized Release build
-open "$HOME/Library/Caches/QuickShareBuild/QuickShare-Mac.app"
+open "$HOME/Library/Caches/MacQuickShareBuild/Mac-QuickShare.app"
 ./package.sh                # Release build + DMG and ZIP under release/
 ```
 
-CLI builds go to `~/Library/Caches/QuickShareMacBuild` so Spotlight and the macOS Apps view don't
-list a second copy alongside the installed app. Set `QUICKSHARE_MAC_BUILD_DIR` to override it.
-`package.sh` writes `release/QuickShare-Mac-1.0.0.dmg` and `release/QuickShare-Mac-1.0.0.zip`; both
+CLI builds go to `~/Library/Caches/MacQuickShareBuild` so Spotlight and the macOS Apps view don't
+list a second copy alongside the installed app. Set `MAC_QUICKSHARE_BUILD_DIR` to override it.
+`package.sh` writes `release/Mac-QuickShare-1.0.0.dmg` and `release/Mac-QuickShare-1.0.0.zip`; both
 are committed to the repo so the DMG route above works without building anything. The app is
-unsigned. On first launch, right-click **QuickShare-Mac.app → Open**, or allow it under
+unsigned. On first launch, right-click **Mac-QuickShare.app → Open**, or allow it under
 **System Settings → Privacy & Security → Open Anyway**.
 
 There is no Xcode project; `build.sh` (SwiftPM + `swiftc` assembly) is the canonical
@@ -69,7 +69,7 @@ build for machines with only the Command Line Tools.
 
 ### Local Network
 
-macOS asks the first time QuickShare-Mac advertises or browses. Grant access in
+macOS asks the first time Mac-QuickShare advertises or browses. Grant access in
 **System Settings → Privacy & Security → Local Network**. Receiving needs
 `NSBonjourServices` `_FC9F5ED42C8A._tcp` (declared in `Resources/Info.plist`); without
 it the Mac stays invisible to phones.
@@ -84,14 +84,14 @@ it the Mac stays invisible to phones.
 | Stop advertising | Menu bar → **Receive Mode: OFF** (also auto-offs after N minutes — see Preferences) |
 | Preferences | Menu bar → **Preferences…** → download folder, device name, auto-off timer, auto-accept |
 | From mac-explorer | Right-click a file → **Share** → **Quick Share** (first item in the submenu) |
-| From Finder | Right-click → Share → QuickShare-Mac (once the app has run once) |
-| Headless checks | `QuickShare-Mac --self-test`, `QuickShare-Mac --receive-test [secs]`, `QuickShare-Mac --window-test`, `QuickShare-Mac --screenshot out.png` |
+| From Finder | Right-click → Share → Mac-QuickShare (once the app has run once) |
+| Headless checks | `Mac-QuickShare --self-test`, `Mac-QuickShare --receive-test [secs]`, `Mac-QuickShare --window-test`, `Mac-QuickShare --screenshot out.png` |
 
 Files received land in your chosen download folder (Preferences, default Downloads) with automatic de-duplication (`name (1).ext`). A notification fires on completion.
 
 ## How it works
 
-QuickShare-Mac speaks the reverse-engineered Nearby Share / Quick Share wire protocol:
+Mac-QuickShare speaks the reverse-engineered Nearby Share / Quick Share wire protocol:
 ephemeral `NWListener` + `NetService` advertisement on `_FC9F5ED42C8A._tcp` (name = PCP
 `0x23` + 4-byte endpoint ID + service hash; TXT `n` = version/visibility/device-type +
 device name, capped at Nearby's 131-byte endpoint-info limit; TXT `IPv4` = the Mac's LAN
@@ -136,7 +136,7 @@ Release build, one process (macOS `footprint`, the metric behind Activity Monito
 memory column):
 
 ```bash
-footprint "$(pgrep -x QuickShare-Mac | head -1)" | grep phys_footprint
+footprint "$(pgrep -x Mac-QuickShare | head -1)" | grep phys_footprint
 ```
 
 Measured: menu-bar idle with modes OFF ≈ single-digit MB; receive-ON idle ≈ menu-bar
@@ -152,7 +152,7 @@ connection buffer (512 KB chunks) + bounded protobuf frames. Techniques used:
 ## Verification
 
 ```bash
-APP="$HOME/Library/Caches/QuickShareMacBuild/QuickShare-Mac.app/Contents/MacOS/QuickShare-Mac"
+APP="$HOME/Library/Caches/MacQuickShareBuild/Mac-QuickShare.app/Contents/MacOS/Mac-QuickShare"
 
 # 10 protocol/crypto/handshake assertions, incl. a full client+server loopback
 # that sends 2 files and checks both arrive with unique attachment IDs
@@ -194,7 +194,7 @@ Not affiliated with Google. Android and Quick Share are trademarks of Google LLC
 
 ## Provenance
 
-QuickShare-Mac is **forked from [NearDrop](https://github.com/grishka/NearDrop) by Grishka**
+Mac-QuickShare is **forked from [NearDrop](https://github.com/grishka/NearDrop) by Grishka**
 (UNLICENSE / public domain). The vendored `Sources/Core/` protocol layer — Nearby Share
 advertisement/browsing, UKEY2, SecureMessage, inbound/outbound connections, and the protobuf
 definitions under `Sources/Core/ProtobufSource/` — originates there; original copyright headers

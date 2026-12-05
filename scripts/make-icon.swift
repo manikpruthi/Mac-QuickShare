@@ -1,6 +1,6 @@
 import AppKit
 
-let outputDir = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "Resources/QuickShare-Mac.iconset"
+let outputDir = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "Resources/Mac-QuickShare.iconset"
 try? FileManager.default.createDirectory(atPath: outputDir, withIntermediateDirectories: true)
 
 // Matches the menu-bar icon: arrow.left.arrow.right.circle — two opposing

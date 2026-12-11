@@ -1,0 +1,67 @@
+name: Build and Package
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-package:
+    name: macOS arm64 build, self-test, and package
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+      MAC_QUICKSHARE_ARCH: arm64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Verify Apple Silicon runner and toolchain
+        run: |
+          test "$(uname -m)" = "arm64"
+          xcodebuild -version
+          swift --version
+
+      - name: Build debug app and run self-test
+        run: ./build.sh --test
+
+      - name: Package release DMG, ZIP, and checksums
+        env:
+          MAC_QUICKSHARE_BUILD_DIR: ${{ runner.temp }}/build
+          MAC_QUICKSHARE_RELEASE_DIR: ${{ runner.temp }}/release
+        run: |
+          ./package.sh
+          APP_BIN="${MAC_QUICKSHARE_BUILD_DIR}/Mac-QuickShare.app/Contents/MacOS/Mac-QuickShare"
+          test "$(lipo -archs "$APP_BIN")" = "arm64"
+          codesign --verify --deep --strict --verbose=2 "${MAC_QUICKSHARE_BUILD_DIR}/Mac-QuickShare.app"
+          "$APP_BIN" --self-test
+
+      - name: Verify packaged ZIP, DMG, and SHA256SUMS.txt
+        env:
+          MAC_QUICKSHARE_RELEASE_DIR: ${{ runner.temp }}/release
+        run: |
+          cd "$MAC_QUICKSHARE_RELEASE_DIR"
+          shasum -a 256 -c SHA256SUMS.txt
+
+          VERIFY_DIR="$(mktemp -d)"
+          trap 'rm -rf "$VERIFY_DIR"' EXIT
+          ditto -x -k Mac-QuickShare-*.zip "$VERIFY_DIR"
+          test "$(lipo -archs "$VERIFY_DIR/Mac-QuickShare.app/Contents/MacOS/Mac-QuickShare")" = "arm64"
+          codesign --verify --deep --strict --verbose=2 "$VERIFY_DIR/Mac-QuickShare.app"
+          hdiutil verify Mac-QuickShare-*.dmg
+
+      - name: Upload macOS arm64 release artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Mac-QuickShare-macos-arm64
+          path: |
+            ${{ runner.temp }}/release/*.dmg
+            ${{ runner.temp }}/release/*.zip
+            ${{ runner.temp }}/release/SHA256SUMS.txt
+          retention-days: 7
+          if-no-files-found: error

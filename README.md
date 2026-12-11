@@ -19,16 +19,16 @@ and will no longer connect.*
 - **On-demand protocol engine** — listeners, browsers and crypto contexts exist only while a mode is active; idle is just a menu-bar process.
 - **Safe window lifecycle** — closing the Send window tears down browsing and hides the window; the menu-bar app keeps running and can reopen the window any time.
 - **mac-explorer integration** — right-click a file → **Share** → **Quick Share** (first item in the Share submenu).
-- **Native build** — the published DMG targets Apple Silicon; `build.sh` builds for the host architecture (Intel is supported when built on an Intel Mac).
+- **Apple Silicon native build** — targets Apple Silicon (`arm64`); `build.sh` and `package.sh` default to `arm64`.
 - **No phone install** — uses Android's built-in Quick Share.
 
 ## Requirements
 
-- macOS 14 or later (the published DMG is an Apple Silicon build; build from source on Intel)
+- Apple Silicon (`arm64`) Mac running macOS 14 or later
 - An Android phone with Quick Share (any brand, any recent Android)
 - Phone and Mac able to reach each other: same Wi-Fi, the phone's hotspot, or any shared LAN
-- Nothing else to install if you use the prebuilt DMG
-- To build from source: the Command Line Tools for `build.sh` (`swiftc`, `xcrun`)
+- Nothing else to install if you use the prebuilt DMG or CI artifact
+- To build from source: the Command Line Tools (`swift`, `xcrun`)
 - No third-party dependencies or services
 
 ## Install
@@ -36,7 +36,7 @@ and will no longer connect.*
 ### Easy mode — use the prebuilt DMG (no Xcode needed)
 
 1. Download **[`release/Mac-QuickShare-1.0.0.dmg`](release/Mac-QuickShare-1.0.0.dmg)**
-   (Apple Silicon; build from source on Intel).
+   (Apple Silicon `arm64`) or grab the latest build from [GitHub Actions](#github-actions--releases).
 2. Double-click the DMG to mount it.
 3. Drag **Mac-QuickShare.app** onto the **Applications** shortcut in the window.
 4. Open **Applications**, then **right-click Mac-QuickShare.app → Open** and confirm
@@ -48,24 +48,43 @@ and will no longer connect.*
 
 To eject the installer afterward, click the eject icon beside *Mac-QuickShare* in Finder’s sidebar.
 
+### GitHub Actions & Releases
+
+Mac-QuickShare uses a manual-only GitHub Actions workflow — **Build and Package**
+(`.github/workflows/build-and-package.yml`, `workflow_dispatch` only; no automatic triggers or
+GitHub Releases). After committing and pushing to `main`:
+
+1. Open **Actions → Build and Package → Run workflow** on GitHub (or run
+   `gh workflow run build-and-package.yml --ref main`).
+2. GitHub runs the `arm64` build and `--self-test` on `macos-15`, packages the `.dmg`, `.zip`, and
+   `SHA256SUMS.txt`, verifies `lipo -archs` (`arm64`) and strict ad-hoc `codesign`, and uploads the
+   `Mac-QuickShare-macos-arm64` artifact for 7 days.
+3. Download the artifact from the run summary (or `gh run download <run-id> -n Mac-QuickShare-macos-arm64`),
+   verify `shasum -a 256 -c SHA256SUMS.txt`, and install the `.app` from the DMG or ZIP using the
+   ad-hoc signed / not-notarized first-launch steps above.
+
+Real mDNS discovery (`--window-test`, `--receive-test`) and two-way Android transfers are not
+exercised in CI and stay local on a physical Mac. See [docs/releasing.md](docs/releasing.md) for
+the full workflow and verification guide.
+
 ### Build from source
 
 ```bash
-./build.sh                  # Debug build -> "$HOME/Library/Caches/MacQuickShareBuild/Mac-QuickShare.app"
-./build.sh release          # Optimized Release build
+./build.sh                  # Debug arm64 build -> "$HOME/Library/Caches/MacQuickShareBuild/Mac-QuickShare.app"
+./build.sh release          # Optimized Release arm64 build
 open "$HOME/Library/Caches/MacQuickShareBuild/Mac-QuickShare.app"
-./package.sh                # Release build + DMG and ZIP under release/
+./package.sh                # Release arm64 build + DMG, ZIP, and SHA256SUMS.txt under release/
 ```
 
 CLI builds go to `~/Library/Caches/MacQuickShareBuild` so Spotlight and the macOS Apps view don't
 list a second copy alongside the installed app. Set `MAC_QUICKSHARE_BUILD_DIR` to override it.
-`package.sh` writes `release/Mac-QuickShare-1.0.0.dmg` and `release/Mac-QuickShare-1.0.0.zip`; both
-are committed to the repo so the DMG route above works without building anything. The app is
-unsigned. On first launch, right-click **Mac-QuickShare.app → Open**, or allow it under
+`package.sh` writes `release/Mac-QuickShare-1.0.0.dmg`, `release/Mac-QuickShare-1.0.0.zip`, and
+`SHA256SUMS.txt`; set `MAC_QUICKSHARE_RELEASE_DIR` to output elsewhere. The app is ad-hoc signed
+(not notarized). On first launch, right-click **Mac-QuickShare.app → Open**, or allow it under
 **System Settings → Privacy & Security → Open Anyway**.
 
-There is no Xcode project; `build.sh` (SwiftPM + `swiftc` assembly) is the canonical
-build for machines with only the Command Line Tools.
+There is no Xcode project; `build.sh` (SwiftPM + `swiftc` assembly, defaulting to `arm64`) is the
+canonical build for machines with only the Command Line Tools.
 
 ### Local Network
 
@@ -178,7 +197,7 @@ mac-explorer right-click → Share → Quick Share delivery.
 
 ## Known limitations
 
-- The packaged app is unsigned; use right-click **Open** on first launch.
+- The packaged app is ad-hoc signed (not notarized); use right-click **Open** on first launch.
 - Internet-relay (Google-server WebRTC path) is not implemented — transfers need the
   devices to reach each other (same LAN or phone hotspot).
 - No Wi-Fi Direct / AWDL interop and no BLE wake packet (macOS has no API for the

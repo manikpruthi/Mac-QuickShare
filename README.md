@@ -1,5 +1,11 @@
 # Mac-QuickShare
 
+## GitHub Actions is the build and test path
+
+Use **Build and Package** (`.github/workflows/build-and-package.yml`) for compilation, build-producing tests, and packaging or deployment. Do not run local builds, package scripts, or tests that create build output on Manik’s Mini or MacBook without specific approval. If CI is unavailable, report the blocker rather than silently building locally. Older shell commands in the docs describe CI or explicitly approved troubleshooting, not a routine local step.
+
+Push the fix to a GitHub branch and manually run the workflow on that branch. Review the automated tests, architecture and packaging results in Actions. Download and install the arm64 artifact only if the fix requires a physical Mac or actual device interaction. Do not rebuild the artifact locally.
+
 A native macOS menu-bar app for file transfer with Android phones over Quick Share (Nearby Share). No app to install on the phone — the Mac appears in Android's built-in share sheet, and the Mac can send files back the same way.
 
 Built on the public-domain protocol core from [NearDrop](https://github.com/grishka/NearDrop) (see `Sources/Core/ProtobufSource/` for the wire spec), ported to pure Swift + CryptoKit with zero third-party runtime dependencies.

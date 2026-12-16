@@ -2,6 +2,11 @@ name: Build and Package
 
 on:
   workflow_dispatch:
+    inputs:
+      self_sign:
+        description: Include a self-signed installer (owner on main only)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -11,6 +16,8 @@ jobs:
     name: macOS arm64 build, self-test, and package
     runs-on: macos-15
     timeout-minutes: 20
+    outputs:
+      signing_digest: ${{ steps.signing-input.outputs.digest }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
       MAC_QUICKSHARE_ARCH: arm64
@@ -63,5 +70,71 @@ jobs:
             ${{ runner.temp }}/release/*.dmg
             ${{ runner.temp }}/release/*.zip
             ${{ runner.temp }}/release/SHA256SUMS.txt
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Stage app for isolated personal signing
+        id: signing-input
+        if: ${{ github.event_name == 'workflow_dispatch' && github.repository == 'manikpruthi/Mac-QuickShare' && github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' && github.actor == 'manikpruthi' && github.triggering_actor == 'manikpruthi' && inputs.self_sign }}
+        run: |
+          ditto -c -k --norsrc --noextattr --keepParent \
+            "$RUNNER_TEMP/build/Mac-QuickShare.app" "$RUNNER_TEMP/personal-sign-input.zip"
+          echo "digest=$(shasum -a 256 "$RUNNER_TEMP/personal-sign-input.zip" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload intermediate signing input
+        if: ${{ github.event_name == 'workflow_dispatch' && github.repository == 'manikpruthi/Mac-QuickShare' && github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' && github.actor == 'manikpruthi' && github.triggering_actor == 'manikpruthi' && inputs.self_sign }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: personal-sign-input
+          path: ${{ runner.temp }}/personal-sign-input.zip
+          retention-days: 1
+          if-no-files-found: error
+
+  personal-signing:
+    name: Sign and package for personal use
+    if: ${{ github.event_name == 'workflow_dispatch' && github.repository == 'manikpruthi/Mac-QuickShare' && github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' && github.actor == 'manikpruthi' && github.triggering_actor == 'manikpruthi' && inputs.self_sign }}
+    needs: build-and-package
+    environment: local-signing
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - name: Checkout reviewed signing script
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Download this run’s app bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: personal-sign-input
+          path: ${{ runner.temp }}/personal-sign-input
+
+      - name: Sign and verify packaged installer
+        env:
+          MAC_SIGN_P12: ${{ secrets.MAC_SIGN_P12 }}
+          MAC_SIGN_PASSWORD: ${{ secrets.MAC_SIGN_PASSWORD }}
+          EXPECTED_DIGEST: ${{ needs.build-and-package.outputs.signing_digest }}
+          APP_NAME: Mac-QuickShare
+          BUNDLE_ID: tools.macexplorer.quickshare
+          INPUT_ZIP: ${{ runner.temp }}/personal-sign-input/personal-sign-input.zip
+          RELEASE_OUT: ${{ runner.temp }}/personal-sign-output
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]]
+          export DMG_FILE="Mac-QuickShare-$version.dmg"
+          export ZIP_FILE="Mac-QuickShare-$version.zip"
+          /bin/bash .github/scripts/personal-sign-package.sh
+
+      - name: Upload verified self-signed artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Mac-QuickShare-macos-arm64-self-signed
+          path: |
+            ${{ runner.temp }}/personal-sign-output/*.dmg
+            ${{ runner.temp }}/personal-sign-output/*.zip
+            ${{ runner.temp }}/personal-sign-output/SHA256SUMS.txt
           retention-days: 7
           if-no-files-found: error

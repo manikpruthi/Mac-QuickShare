@@ -40,10 +40,13 @@ codesign --verify --deep --strict "$app"
 printf '%s' "$MAC_SIGN_P12" | base64 -D > "$work/identity.p12"
 keychain_password=$(openssl rand -hex 32)
 security create-keychain -p "$keychain_password" "$keychain"
+security list-keychains -d user -s "$keychain"
 security set-keychain-settings -lut 1800 "$keychain"
 security unlock-keychain -p "$keychain_password" "$keychain"
-security import "$work/identity.p12" -k "$keychain" -f pkcs12 -P "$MAC_SIGN_PASSWORD" -T /usr/bin/codesign
+security import "$work/identity.p12" -k "$keychain" -P "$MAC_SIGN_PASSWORD" -T /usr/bin/codesign
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
+security find-identity -p codesigning "$keychain" | grep -F "$fingerprint"
+security find-certificate -p "$keychain" | openssl x509 -outform DER | shasum -a 256 | grep '^5f1e7b06c8837493ee66437c5dcba0b5daa6290f027fa93e85825b75fdd72f95 '
 rm -f "$work/identity.p12"
 unset MAC_SIGN_P12 MAC_SIGN_PASSWORD keychain_password
 

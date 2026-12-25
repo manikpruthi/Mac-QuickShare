@@ -23,6 +23,10 @@ xcuserdata/
 # Local scratch
 *.log
 
+# Agent files
+AGENTS.md
+CLAUDE.md
+
 # /brag launch-video output (generated media)
 brag-output/
 brag-output-*/

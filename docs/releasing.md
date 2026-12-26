@@ -31,6 +31,8 @@ After committing and pushing changes to `main`:
 
 ## Downloading and Installing the Artifact
 
+Prebuilt installers are published on [GitHub Releases](https://github.com/manikpruthi/Mac-QuickShare/releases/latest). To download a fresh build from a manual Actions run instead:
+
 1. Open the finished **Build and Package** workflow run in GitHub Actions and download **`Mac-QuickShare-macos-arm64`** (expires after 7 days), or download via CLI:
    ```bash
    gh run download <run-id> -n Mac-QuickShare-macos-arm64 -D ./Mac-QuickShare-artifact
@@ -50,7 +52,7 @@ To build and package locally on an Apple Silicon Mac:
 ./package.sh
 ```
 
-By default `package.sh` outputs `Mac-QuickShare-<version>.dmg`, `Mac-QuickShare-<version>.zip`, and `SHA256SUMS.txt` under `release/`. Set `MAC_QUICKSHARE_RELEASE_DIR` to write to another directory without modifying tracked files under `release/`.
+By default `package.sh` outputs `Mac-QuickShare-<version>.dmg`, `Mac-QuickShare-<version>.zip`, and `SHA256SUMS.txt` under `release/` (gitignored). Set `MAC_QUICKSHARE_RELEASE_DIR` to write to another directory.
 
 ## What Still Needs a Physical Mac
 

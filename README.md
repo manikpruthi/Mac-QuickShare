@@ -41,7 +41,7 @@ and will no longer connect.*
 
 ### Easy mode — use the prebuilt DMG (no Xcode needed)
 
-1. Download **[`release/Mac-QuickShare-1.0.0.dmg`](release/Mac-QuickShare-1.0.0.dmg)**
+1. Download **[`Mac-QuickShare-1.0.0.dmg`](https://github.com/manikpruthi/Mac-QuickShare/releases/latest)**
    (Apple Silicon `arm64`) or grab the latest build from [GitHub Actions](#github-actions--releases).
 2. Double-click the DMG to mount it.
 3. Drag **Mac-QuickShare.app** onto the **Applications** shortcut in the window.

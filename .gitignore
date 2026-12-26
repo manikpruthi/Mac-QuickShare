@@ -4,11 +4,10 @@ DerivedData/
 .build/
 .swiftpm/
 
-# Stray archives outside release/ (release artifacts are committed for easy install)
+# Release output and archives (prebuilt binaries live in GitHub Releases)
+release/
 *.dmg
 *.zip
-!release/*.dmg
-!release/*.zip
 Package.resolved
 
 # Xcode user state

@@ -19,6 +19,8 @@ xcuserdata/
 
 # macOS
 .DS_Store
+.metadata_never_index
+Thumbs.db
 
 # Local scratch
 *.log
@@ -26,6 +28,14 @@ xcuserdata/
 # Agent files
 AGENTS.md
 CLAUDE.md
+GEMINI.md
+.cursorrules
+.claude/
+.codex/
+.gemini/
+.cursor/
+.agents/
+.commandcode/
 
 # /brag launch-video output (generated media)
 brag-output/

@@ -44,6 +44,20 @@ enum WindowLifecycleTest {
             try? await Task.sleep(nanoseconds: 300_000_000)
             late.stop()
 
+            let dup1 = FakeDeviceAdvertiser(name: "PixelDup")
+            let dup2 = FakeDeviceAdvertiser(name: "PixelDup")
+            dup1.publish(withTXT: true)
+            dup2.publish(withTXT: true)
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            SendWindow.show(engine: engine)
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            let dupCount = SendController.discoveredDeviceNames.filter { $0 == "PixelDup" }.count
+            check(dupCount == 1, "duplicate advertisements for same device are listed once (got \(dupCount))")
+            SendController.closeWindow()
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            dup1.stop()
+            dup2.stop()
+
             let directory = FileManager.default.temporaryDirectory
                 .appendingPathComponent("QuickShareWindowTest-\(UUID().uuidString)", isDirectory: true)
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

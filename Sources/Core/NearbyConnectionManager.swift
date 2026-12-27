@@ -83,7 +83,15 @@ public struct FileMetadata{
 struct FoundServiceInfo{
 	var service:NWBrowser.Result
 	var device:RemoteDeviceInfo?
+	var ipv4:String?
 	var lastSeen:Date
+}
+
+struct DiscoveredDeviceCandidate{
+	let id:String
+	let device:RemoteDeviceInfo
+	let ipv4:String?
+	let lastSeen:Date
 }
 
 private class WeakShareDelegate {
@@ -197,6 +205,7 @@ public class NearbyConnectionManager : NSObject, NetServiceDelegate, InboundNear
 	private var mdnsService:NetService?
 	private var activeConnections:[String:InboundNearbyConnection]=[:]
 	private var foundServices:[String:FoundServiceInfo]=[:]
+	private var visibleDevices:[String:RemoteDeviceInfo]=[:]
 	private var shareExtensionDelegates:[WeakShareDelegate]=[]
 	private var outgoingTransfers:[String:OutgoingTransferInfo]=[:]
 	public weak var mainAppDelegate:(any MainAppDelegate)?
@@ -413,6 +422,7 @@ public class NearbyConnectionManager : NSObject, NetServiceDelegate, InboundNear
 		if discoveryRefCount==0{
 			stateLock.lock()
 			foundServices.removeAll()
+			visibleDevices.removeAll()
 			stateLock.unlock()
 			if browser==nil{
 				browser=NWBrowser(for: .bonjourWithTXTRecord(type: "_FC9F5ED42C8A._tcp.", domain: nil), using: .tcp)
@@ -557,10 +567,9 @@ public class NearbyConnectionManager : NSObject, NetServiceDelegate, InboundNear
 			shareExtensionDelegates.append(WeakShareDelegate(delegate))
 		}
 		stateLock.lock()
-		let services=Array(foundServices.values)
+		let devices=Array(visibleDevices.values)
 		stateLock.unlock()
-		for service in services{
-			guard let device=service.device else {continue}
+		for device in devices{
 			delegate.addDevice(device: device)
 		}
 	}
@@ -592,6 +601,75 @@ public class NearbyConnectionManager : NSObject, NetServiceDelegate, InboundNear
 		return endpointID
 	}
 
+	static func normalizedIPv4(_ raw:String?)->String?{
+		guard let trimmed=raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {return nil}
+		return trimmed
+	}
+
+	static func representsSameDevice(_ a:DiscoveredDeviceCandidate, _ b:DiscoveredDeviceCandidate)->Bool{
+		if let ipA=normalizedIPv4(a.ipv4), let ipB=normalizedIPv4(b.ipv4){
+			return ipA==ipB
+		}
+		let nameA=a.device.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+		let nameB=b.device.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+		guard !nameA.isEmpty, !nameB.isEmpty else {return false}
+		return a.device.type==b.device.type && nameA==nameB
+	}
+
+	static func deduplicatedDevices(from candidates:[DiscoveredDeviceCandidate])->[String:RemoteDeviceInfo]{
+		let sorted=candidates.sorted{
+			if $0.lastSeen != $1.lastSeen{return $0.lastSeen>$1.lastSeen}
+			return $0.id<$1.id
+		}
+		var winners:[DiscoveredDeviceCandidate]=[]
+		var result:[String:RemoteDeviceInfo]=[:]
+		for candidate in sorted{
+			if winners.contains(where: {representsSameDevice($0, candidate)}){
+				continue
+			}
+			winners.append(candidate)
+			result[candidate.id]=candidate.device
+		}
+		return result
+	}
+
+	private func syncVisibleDevices(){
+		stateLock.lock()
+		let candidates:[DiscoveredDeviceCandidate]=foundServices.compactMap{ (id, info) in
+			guard let device=info.device else {return nil}
+			return DiscoveredDeviceCandidate(id: id, device: device, ipv4: info.ipv4, lastSeen: info.lastSeen)
+		}
+		let newVisible=Self.deduplicatedDevices(from: candidates)
+		var removedIDs:[String]=[]
+		var addedDevices:[RemoteDeviceInfo]=[]
+		for (id, oldDevice) in visibleDevices{
+			guard let newDevice=newVisible[id] else {
+				removedIDs.append(id)
+				continue
+			}
+			if oldDevice.name != newDevice.name || oldDevice.type != newDevice.type{
+				removedIDs.append(id)
+				addedDevices.append(newDevice)
+			}
+		}
+		for (id, newDevice) in newVisible where visibleDevices[id]==nil{
+			addedDevices.append(newDevice)
+		}
+		visibleDevices=newVisible
+		stateLock.unlock()
+		guard !removedIDs.isEmpty || !addedDevices.isEmpty else {return}
+		removedIDs.sort()
+		addedDevices.sort{($0.id ?? "")<($1.id ?? "")}
+		for delegate in liveDelegates(){
+			for id in removedIDs{
+				delegate.removeDevice(id: id)
+			}
+			for device in addedDevices{
+				delegate.addDevice(device: device)
+			}
+		}
+	}
+
 	private func maybeAddFoundDevice(service:NWBrowser.Result){
 		let hasNetworkInterface=service.interfaces.contains{
 			if case .loopback=$0.type{return false}
@@ -611,14 +689,28 @@ public class NearbyConnectionManager : NSObject, NetServiceDelegate, InboundNear
 		}
 		guard let endpointInfoSerialized=Data.dataFromUrlSafeBase64(endpointInfoEncoded) else {return}
 		guard var endpointInfo=EndpointInfo(data: endpointInfoSerialized) else {return}
+		let ipv4=Self.normalizedIPv4(txtRecord.dictionary["IPv4"])
 
 		stateLock.lock()
 		if var existing=foundServices[endpointID]{
 			existing.lastSeen=Date()
 			existing.service=service
+			if let ipv4=ipv4{
+				existing.ipv4=ipv4
+			}
 			if existing.device==nil, endpointInfo.name != nil{
 				stateLock.unlock()
-				_ = addFoundDevice(service: service, endpointInfo: endpointInfo, endpointID: endpointID)
+				_ = addFoundDevice(service: service, endpointInfo: endpointInfo, endpointID: endpointID, ipv4: ipv4)
+				return
+			}
+			if let currentDevice=existing.device{
+				if let newName=endpointInfo.name,
+				   currentDevice.name != newName || currentDevice.type != endpointInfo.deviceType{
+					existing.device=RemoteDeviceInfo(info: endpointInfo, id: endpointID)
+				}
+				foundServices[endpointID]=existing
+				stateLock.unlock()
+				syncVisibleDevices()
 				return
 			}
 			foundServices[endpointID]=existing
@@ -629,11 +721,11 @@ public class NearbyConnectionManager : NSObject, NetServiceDelegate, InboundNear
 
 		var deviceInfo:RemoteDeviceInfo?
 		if endpointInfo.name != nil{
-			deviceInfo=addFoundDevice(service: service, endpointInfo: endpointInfo, endpointID: endpointID)
+			deviceInfo=addFoundDevice(service: service, endpointInfo: endpointInfo, endpointID: endpointID, ipv4: ipv4)
 		}else{
 			stateLock.lock()
 			if foundServices.count<NearbyConnectionManager.maxFoundDevices{
-				foundServices[endpointID]=FoundServiceInfo(service: service, device: nil, lastSeen: Date())
+				foundServices[endpointID]=FoundServiceInfo(service: service, device: nil, ipv4: ipv4, lastSeen: Date())
 			}
 			stateLock.unlock()
 		}
@@ -651,7 +743,7 @@ public class NearbyConnectionManager : NSObject, NetServiceDelegate, InboundNear
 					let decryptedName=try AES.GCM.open(box, using: encKey, authenticating: token)
 					guard let name=String.init(data: decryptedName, encoding: .utf8) else {return}
 					endpointInfo.name=name
-					let deviceInfo=addFoundDevice(service: service, endpointInfo: endpointInfo, endpointID: endpointID)
+					let deviceInfo=addFoundDevice(service: service, endpointInfo: endpointInfo, endpointID: endpointID, ipv4: ipv4)
 					for delegate in liveDelegates(){
 						delegate.startTransferWithQrCode(device: deviceInfo)
 					}
@@ -661,7 +753,7 @@ public class NearbyConnectionManager : NSObject, NetServiceDelegate, InboundNear
 		}
 	}
 
-	private func addFoundDevice(service:NWBrowser.Result, endpointInfo:EndpointInfo, endpointID:String) -> RemoteDeviceInfo{
+	private func addFoundDevice(service:NWBrowser.Result, endpointInfo:EndpointInfo, endpointID:String, ipv4:String?) -> RemoteDeviceInfo{
 		let deviceInfo=RemoteDeviceInfo(info: endpointInfo, id: endpointID)
 		stateLock.lock()
 		if foundServices.count>=NearbyConnectionManager.maxFoundDevices, foundServices[endpointID]==nil{
@@ -669,14 +761,14 @@ public class NearbyConnectionManager : NSObject, NetServiceDelegate, InboundNear
 				foundServices.removeValue(forKey: oldest.key)
 			}
 		}
-		var foundService=foundServices[endpointID] ?? FoundServiceInfo(service: service, device: nil, lastSeen: Date())
+		var foundService=foundServices[endpointID] ?? FoundServiceInfo(service: service, device: nil, ipv4: ipv4, lastSeen: Date())
+		foundService.service=service
 		foundService.device=deviceInfo
+		foundService.ipv4=ipv4 ?? foundService.ipv4
 		foundService.lastSeen=Date()
 		foundServices[endpointID]=foundService
 		stateLock.unlock()
-		for delegate in liveDelegates(){
-			delegate.addDevice(device: deviceInfo)
-		}
+		syncVisibleDevices()
 		return deviceInfo
 	}
 
@@ -699,9 +791,7 @@ public class NearbyConnectionManager : NSObject, NetServiceDelegate, InboundNear
 			return
 		}
 		stateLock.unlock()
-		for delegate in liveDelegates(){
-			delegate.removeDevice(id: endpointID)
-		}
+		syncVisibleDevices()
 	}
 
 	private func maybeRemoveFoundDevice(service:NWBrowser.Result){

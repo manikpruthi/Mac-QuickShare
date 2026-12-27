@@ -132,6 +132,9 @@ finds them. Discovery stays live while the Send window is open: an `.added` resu
 arrive before the service's TXT `n` record, so `.changed` updates are applied too — a
 phone that becomes discoverable after the window opens shows up as soon as its TXT record
 lands. Our own endpoint ID and all-loopback results are filtered out to avoid listing the Mac itself.
+Multiple mDNS advertisements from the same physical device (for example when Android rotates its
+endpoint ID) are deduplicated — matching by TXT `IPv4` when both entries provide it, or by
+trimmed case-insensitive device name and device type when `IPv4` is absent.
 Because `NWBrowser` only reports changes, devices not re-announced for ~12 s get a short TCP
 reachability probe; reachable phones stay listed, unreachable ones are removed within ~20 s.
 
@@ -179,7 +182,7 @@ connection buffer (512 KB chunks) + bounded protobuf frames. Techniques used:
 ```bash
 APP="$HOME/Library/Caches/MacQuickShareBuild/Mac-QuickShare.app/Contents/MacOS/Mac-QuickShare"
 
-# 10 protocol/crypto/handshake assertions, incl. a full client+server loopback
+# 11 protocol/crypto/handshake assertions, incl. device deduplication and a full client+server loopback
 # that sends 2 files and checks both arrive with unique attachment IDs
 "$APP" --self-test
 

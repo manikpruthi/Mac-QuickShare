@@ -16,6 +16,7 @@ enum SelfTest {
         check("PIN derivation format", testPIN)
         check("UKEY2 sign/verify interop", testUkeySignVerify)
         check("QR image renders scannable", testQRImage)
+        check("device discovery deduplication", testDeviceDeduplication)
         check("full handshake loopback (client+server)", testHandshakeLoopback)
         if failed {
             print("SELF-TEST: FAIL")
@@ -131,6 +132,66 @@ enum SelfTest {
         }
         let rep = image.representations.first
         guard rep != nil else { throw TestErr.bad("qr no representation") }
+    }
+
+    private static func testDeviceDeduplication() throws {
+        let older = Date(timeIntervalSince1970: 1_000)
+        let newer = Date(timeIntervalSince1970: 1_010)
+
+        // Same IPv4 with two different endpointIDs keeps only the newer one.
+        let sameIP = NearbyConnectionManager.deduplicatedDevices(from: [
+            DiscoveredDeviceCandidate(id: "OLD1", device: RemoteDeviceInfo(name: "Pixel Old", type: .phone, id: "OLD1"), ipv4: "192.168.1.42", lastSeen: older),
+            DiscoveredDeviceCandidate(id: "NEW1", device: RemoteDeviceInfo(name: "Pixel 9", type: .phone, id: "NEW1"), ipv4: " 192.168.1.42 ", lastSeen: newer),
+        ])
+        guard sameIP.count == 1, sameIP["NEW1"]?.name == "Pixel 9" else {
+            throw TestErr.bad("same IPv4 should keep newer entry, got \(sameIP.keys.sorted())")
+        }
+
+        // Same name + type without IPv4 keeps only the newer one.
+        let sameNameNoIP = NearbyConnectionManager.deduplicatedDevices(from: [
+            DiscoveredDeviceCandidate(id: "OLD2", device: RemoteDeviceInfo(name: "Pixel 9", type: .phone, id: "OLD2"), ipv4: nil, lastSeen: older),
+            DiscoveredDeviceCandidate(id: "NEW2", device: RemoteDeviceInfo(name: "Pixel 9", type: .phone, id: "NEW2"), ipv4: nil, lastSeen: newer),
+        ])
+        guard sameNameNoIP.count == 1, sameNameNoIP["NEW2"] != nil else {
+            throw TestErr.bad("same name/type without IPv4 should keep newer entry, got \(sameNameNoIP.keys.sorted())")
+        }
+
+        // Same name + type where one has IPv4 and one lacks IPv4 deduplicates to the newer one.
+        let mixedIP = NearbyConnectionManager.deduplicatedDevices(from: [
+            DiscoveredDeviceCandidate(id: "OLD3", device: RemoteDeviceInfo(name: "Pixel 9", type: .phone, id: "OLD3"), ipv4: "192.168.1.50", lastSeen: older),
+            DiscoveredDeviceCandidate(id: "NEW3", device: RemoteDeviceInfo(name: "Pixel 9", type: .phone, id: "NEW3"), ipv4: nil, lastSeen: newer),
+        ])
+        guard mixedIP.count == 1, mixedIP["NEW3"] != nil else {
+            throw TestErr.bad("mixed IPv4 presence with same name/type should keep newer entry, got \(mixedIP.keys.sorted())")
+        }
+
+        // Same name + type with two different IPv4s keeps both distinct physical devices.
+        let diffIP = NearbyConnectionManager.deduplicatedDevices(from: [
+            DiscoveredDeviceCandidate(id: "DEV1", device: RemoteDeviceInfo(name: "Pixel", type: .phone, id: "DEV1"), ipv4: "192.168.1.10", lastSeen: older),
+            DiscoveredDeviceCandidate(id: "DEV2", device: RemoteDeviceInfo(name: "Pixel", type: .phone, id: "DEV2"), ipv4: "192.168.1.11", lastSeen: newer),
+        ])
+        guard diffIP.count == 2, diffIP["DEV1"] != nil, diffIP["DEV2"] != nil else {
+            throw TestErr.bad("different IPv4s should keep both entries, got \(diffIP.keys.sorted())")
+        }
+
+        // Different names or different device types without IPv4 keep both.
+        let diffNameOrType = NearbyConnectionManager.deduplicatedDevices(from: [
+            DiscoveredDeviceCandidate(id: "PHN1", device: RemoteDeviceInfo(name: "Galaxy", type: .phone, id: "PHN1"), ipv4: nil, lastSeen: older),
+            DiscoveredDeviceCandidate(id: "TAB1", device: RemoteDeviceInfo(name: "Galaxy", type: .tablet, id: "TAB1"), ipv4: nil, lastSeen: newer),
+            DiscoveredDeviceCandidate(id: "PHN2", device: RemoteDeviceInfo(name: "Pixel", type: .phone, id: "PHN2"), ipv4: nil, lastSeen: newer),
+        ])
+        guard diffNameOrType.count == 3 else {
+            throw TestErr.bad("different names/types without IPv4 should keep all, got \(diffNameOrType.keys.sorted())")
+        }
+
+        // Case and whitespace differences in device name without IPv4 deduplicate to the newer one.
+        let caseSpace = NearbyConnectionManager.deduplicatedDevices(from: [
+            DiscoveredDeviceCandidate(id: "CS1", device: RemoteDeviceInfo(name: "  pixel 9  ", type: .phone, id: "CS1"), ipv4: nil, lastSeen: older),
+            DiscoveredDeviceCandidate(id: "CS2", device: RemoteDeviceInfo(name: "Pixel 9", type: .phone, id: "CS2"), ipv4: nil, lastSeen: newer),
+        ])
+        guard caseSpace.count == 1, caseSpace["CS2"] != nil else {
+            throw TestErr.bad("case/whitespace name differences without IPv4 should deduplicate, got \(caseSpace.keys.sorted())")
+        }
     }
 
     // Full protocol handshake over real NWConnections on localhost:
